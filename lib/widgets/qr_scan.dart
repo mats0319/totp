@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
-
+import 'package:totp/dart/result.dart';
+import 'package:totp/dart/scan_str.dart';
 import 'package:totp/widgets/app_bar.dart';
 
 class QRScanPage extends StatefulWidget {
@@ -13,43 +14,97 @@ class QRScanPage extends StatefulWidget {
 }
 
 class _QRScanPageState extends State<QRScanPage> {
-  Barcode? _code;
+  final MobileScannerController _controller = MobileScannerController(
+    detectionSpeed: DetectionSpeed.noDuplicates,
+  );
 
-  void _onHandleQRCode(BarcodeCapture code) {
-    if (!mounted || _code == code.barcodes.firstOrNull) {
-      return; // ignore duplicated scan
+  String scanStr = "";
+  String err = "";
+  bool _isPausing = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _onHandleQRCode(BarcodeCapture code) async {
+    var scanStrNullable = code.barcodes.first.rawValue;
+    if (scanStrNullable == null) {
+      return; // ignore meaning-less scan
     }
 
-    setState(() {
-      _code = code.barcodes.firstOrNull;
-    });
+    err = "";
 
-    widget.emitCode(_code?.displayValue ?? "");
-    // will close dialog in preview page,
-    // 尝试过常规路由返回、默认leading组建的scaffold.closeDrawer，都不行，
-    // 只能由用户点击返回按钮
-    // Navigator.of(context).pop();
+    var res = isValidScanStr(scanStrNullable);
+    switch (res) {
+      case Success():
+        scanStr = res.data;
+
+        await _controller.pause();
+        _isPausing = true;
+
+        widget.emitCode(scanStr);
+      case Failure():
+        err = res.err;
+    }
+
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
     return Scaffold(
       appBar: subpageAppBar(context, "扫描密钥"),
       body: Stack(
         children: [
-          MobileScanner(onDetect: _onHandleQRCode),
+          MobileScanner(controller: _controller, onDetect: _onHandleQRCode),
           Container(
-            height: 100,
+            width: double.infinity,
             padding: EdgeInsets.all(20),
-            alignment: Alignment.topLeft,
             decoration: BoxDecoration(color: Color.fromRGBO(0, 0, 0, 0.4)),
-            child: Text(
-              "扫描结果：${_code?.displayValue ?? ''}",
-              style: TextStyle(color: Theme.of(context).colorScheme.tertiary),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  "扫描结果：$scanStr",
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: Colors.white,
+                  ),
+                ),
+                ?_error(theme),
+                ?_restartScan(),
+              ],
             ),
           ),
         ],
       ),
     );
+  }
+
+  Widget? _error(ThemeData theme) {
+    return err.isNotEmpty
+        ? Text(
+            err,
+            style: theme.textTheme.bodyMedium?.copyWith(color: Colors.white),
+          )
+        : null;
+  }
+
+  Widget? _restartScan() {
+    return _isPausing
+        ? ElevatedButton(
+            onPressed: () async {
+              await _controller.start();
+              setState(() => _isPausing = false);
+            },
+            child: Text("继续扫描"),
+          )
+        : null;
   }
 }

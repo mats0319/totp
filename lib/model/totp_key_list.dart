@@ -1,128 +1,146 @@
 import 'dart:convert';
 import 'dart:io';
-import 'package:base32/base32.dart';
-import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
+import 'dart:typed_data';
 
-import 'totp_key.dart';
+import 'package:flutter/material.dart';
+import 'package:totp/dart/kotlin_keystore.dart';
+import 'package:totp/dart/result.dart';
+import 'package:totp/dart/totp.dart';
+import 'package:totp/model/file_operate.dart';
+import 'package:totp/model/totp_key.dart';
 
 class TOTPKeyList extends ChangeNotifier {
-  // 为了保证使用`TOTPKeyList()`可以调用到同一实例，以及watch的时候能正确监听到实例的变化
   static final TOTPKeyList _instance = TOTPKeyList._privateInit();
 
   TOTPKeyList._privateInit();
 
+  // 工厂构造函数，每次调用返回相同实例
   factory TOTPKeyList() {
     return _instance;
   }
 
   List<TOTPKey> list = [];
+  String err = "";
 
   Future<void> initialize() async {
-    list = await read();
-  }
-
-  Function createOrUpdate(Object? v) {
-    switch (v) {
-      case TOTPKey keyIns?:
-        return () => create(keyIns);
-      default:
-        return () => update();
-    }
-  }
-
-  Future<void> create(TOTPKey keyIns) async {
-    if (keyIns.key.isEmpty) {
-      throw "key不能为空";
-    }
+    err = "";
 
     try {
-      base32.decode(keyIns.key);
-    } catch (_) {
-      throw "key:\"${keyIns.key}\"不是有效的base32字符串";
+      File fileIns = await openFile("totp_key.txt");
+      Uint8List fileBytes = await fileIns.readAsBytes();
+
+      List<TOTPKey> l = [];
+      if (fileBytes.isNotEmpty) {
+        var res = await AndroidKeyStore.decrypt(fileBytes);
+        switch (res) {
+          case Success():
+            fileBytes = res.data;
+          case Failure():
+            await backupFile();
+            throw res.err;
+        }
+        for (var value in jsonDecode(utf8.decode(fileBytes))) {
+          l.add(TOTPKey.fromJson(value));
+        }
+      }
+      if (l.isEmpty) {
+        l = [
+          TOTPKey("demo", "NVQXE2LPNVQXE2L2", false),
+          TOTPKey("demo2", "NVQXE2LPNVQXE2L3", true),
+        ];
+      }
+
+      var res = await createList(l);
+      if (res is Failure) {
+        throw res.err;
+      }
+    } catch (e) {
+      err = e.toString();
+      notifyListeners();
     }
-
-    int index = _getIndex(keyIns.key);
-    if (index >= 0) {
-      throw "key:\"${keyIns.key}\"已存在";
-    }
-
-    list.add(keyIns);
-
-    await write(list);
-    notifyListeners();
   }
 
-  Future<void> update() async {
-    await write(list);
-    notifyListeners();
-  }
-
-  Future<void> delete(String key) async {
-    int index = _getIndex(key);
-    if (index < 0) {
-      return; // target 'key' not exist
-    }
-
-    list[index].isDeleted = true;
-
-    await write(list);
-    notifyListeners();
-  }
-
-  Future<void> deleteHard(String key) async {
-    int index = _getIndex(key);
-    if (index < 0) {
-      return; // target 'key' not exist
-    }
-
-    list.removeAt(index);
-
-    await write(list);
-    notifyListeners();
-  }
-
-  Future<void> reOrder(String key, int wantedIndex) async {
-    if (!(0 <= wantedIndex && wantedIndex <= list.length)) {
-      throw "无效的目标索引位置"; // use 'insert' as 'push' is ok
-    }
-
-    int index = _getIndex(key);
-    if (index < 0 || wantedIndex == index) {
-      return; // target 'key' not exist / no-reorder
-    }
-
-    TOTPKey keyIns = list[index];
-    list.insert(wantedIndex, keyIns);
-    list.removeAt(index > wantedIndex ? index + 1 : index);
-
-    await write(list);
-    notifyListeners();
-  }
-
-  // for dev
-  String display() {
-    String res = "";
-    res = "> TOTP key list length: ${list.length}\n";
-    for (var i = 0; i < list.length; i++) {
-      res += "> item $i: ";
-      if (list[i].key.isEmpty) {
-        res += "is empty.\n";
-      } else if (list[i].isDeleted) {
-        res +=
-            "is deleted.\n"
-            "  key: ${list[i].key},\n";
-      } else {
-        res +=
-            "\n"
-            "  key: ${list[i].key},\n"
-            "  name: ${list[i].name},\n"
-            "  autoActive: ${list[i].autoActive},\n"
-            "  isDeleted: ${list[i].isDeleted},\n";
+  Future<Result<void>> createList(List<TOTPKey> l) async {
+    List<TOTPKey> backup = list.toList();
+    list = [];
+    for (var k in l) {
+      var res = isValidKeyIns(k);
+      switch (res) {
+        case Success():
+          list.add(res.data);
+        case Failure():
+          list = backup;
+          return res;
       }
     }
 
+    return await synchronized(() => list = backup);
+  }
+
+  Future<Result<void>> create(TOTPKey keyIns) async {
+    var res = isValidKeyIns(keyIns);
+    switch (res) {
+      case Success():
+        list.add(res.data);
+      case Failure():
+        return res;
+    }
+
+    return await synchronized(() => list.removeLast());
+  }
+
+  Future<Result<void>> update(TOTPKey keyIns) async {
+    var res = isValidKeyIns(keyIns, true);
+    if (res is Failure) {
+      return res;
+    }
+
+    return await synchronized(() {});
+  }
+
+  Future<Result<void>> deleteHard(String key) async {
+    int index = _getIndex(key);
+    if (index < 0) {
+      return Success(data: null); // target 'key' not exist
+    }
+
+    var item = list.removeAt(index);
+
+    return await synchronized(() => list.insert(index, item));
+  }
+
+  Future<Result<void>> synchronized(void Function() revert) async {
+    var res = await write(list);
+    switch (res) {
+      case Success():
+        notifyListeners();
+      case Failure():
+        revert();
+    }
+
     return res;
+  }
+
+  Result<TOTPKey> isValidKeyIns(TOTPKey keyIns, [bool skipSameItem = false]) {
+    var res = normalize(keyIns.key);
+    switch (res) {
+      case Success():
+        keyIns.key = res.data;
+      case Failure():
+        return Failure(err: res.err);
+    }
+
+    for (var i = 0; i < list.length; i++) {
+      if (keyIns.key == list[i].key) {
+        if (skipSameItem) {
+          skipSameItem = false;
+        } else {
+          return Failure(err: "Duplicate key: ${list[i].key}");
+        }
+      }
+    }
+
+    return Success(data: keyIns);
   }
 
   // _getIndex return index of target 'key' in this.list,
@@ -143,38 +161,15 @@ class TOTPKeyList extends ChangeNotifier {
   }
 }
 
-Future<List<TOTPKey>> read([bool? isTestMod]) async {
-  List<TOTPKey> listIns = [];
-  String fileStr = "";
-
-  try {
-    File fileIns = await _openFile(isTestMod);
-    fileStr = await fileIns.readAsString();
-  } catch (err) {
-    return listIns;
+Future<Result<void>> write(List<TOTPKey> list) async {
+  Uint8List fileBytes = utf8.encode(jsonEncode(list));
+  Result<Uint8List> res = await AndroidKeyStore.encrypt(fileBytes);
+  switch (res) {
+    case Success():
+      File fileIns = await openFile("totp_key.txt");
+      await fileIns.writeAsBytes(res.data);
+      return Success(data: null);
+    case Failure():
+      return res;
   }
-
-  for (var value in jsonDecode(fileStr)) {
-    listIns.add(TOTPKey.fromJson(value));
-  }
-
-  return listIns;
-}
-
-Future<void> write(List<TOTPKey> list, [bool? isTestMod]) async {
-  File fileIns = await _openFile(isTestMod);
-  await fileIns.writeAsString(jsonEncode(list));
-}
-
-Future<File> _openFile([bool? isTestMod]) async {
-  String keyFile = "totp_key.json";
-
-  if (isTestMod != null && isTestMod) {
-    return File("./$keyFile");
-  }
-
-  final directory = await getApplicationDocumentsDirectory();
-  final path = directory.path;
-
-  return File("$path/$keyFile");
 }

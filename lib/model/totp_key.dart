@@ -1,26 +1,39 @@
 class TOTPKey {
-  String key = "";
   String name = "";
+  String key = "";
   bool autoActive = false; // be active when app start
-  bool isDeleted = false;
+  bool isDeleted = false; // shadow on home page
 
-  TOTPKey(this.key, this.name, this.autoActive);
+  TOTPKey(this.name, this.key, this.autoActive);
+
   TOTPKey.empty();
 
+  TOTPKey.deepCopy(TOTPKey k)
+    : name = k.name,
+      key = k.key,
+      autoActive = k.autoActive,
+      isDeleted = k.isDeleted;
+
   TOTPKey.fromJson(Map<String, dynamic> json) {
-    key = json["key"];
-    name = json["name"];
-    autoActive = json["autoActive"];
-    isDeleted = json["isDeleted"];
+    name = json["name"] as String? ?? "";
+    key = json["key"] as String? ?? "";
+    autoActive = json["autoActive"] as bool? ?? false;
+    isDeleted = json["isDeleted"] as bool? ?? false;
   }
 
   Map<String, dynamic> toJson() {
-    Map<String, dynamic> data = <String, dynamic>{};
-    data["key"] = key;
-    data["name"] = name;
-    data["autoActive"] = autoActive;
-    data["isDeleted"] = isDeleted;
-
-    return data;
+    return <String, dynamic>{
+      "name": name,
+      "key": key,
+      "autoActive": autoActive,
+      "isDeleted": isDeleted,
+    };
   }
+}
+
+void copyBack(TOTPKey origin, TOTPKey newIns) {
+  origin.name = newIns.name;
+  origin.key = newIns.key;
+  origin.autoActive = newIns.autoActive;
+  origin.isDeleted = newIns.isDeleted;
 }
